@@ -198,7 +198,7 @@
         <div class="card">
           <div class="techhead"><h2 id="c-title"></h2><span id="c-progress" class="badge b-info"></span></div>
           <div class="scroll"><table>
-            <thead><tr><th>Part</th><th>SKU</th><th class="num" id="c-col-exp">Took</th><th class="num">Scanned</th><th class="num">Left</th></tr></thead>
+            <thead><tr><th>Part</th><th>SKU</th><th class="num">Still to scan</th></tr></thead>
             <tbody id="c-table"></tbody>
           </table></div>
           <div id="c-extra"></div>
@@ -656,7 +656,6 @@ $("c-start").onclick = async () => {
   cRows = data; cCounts = {}; cHistory = []; cExtra = {};
   const inMode = $("c-mode").value === "in";
   $("c-title").textContent = `${tech} – ${inMode ? "parts coming back" : "verifying parts going out"}`;
-  $("c-col-exp").textContent = inMode ? "Took" : "They scanned";
   $("c-last").style.display = "none";
   $("c-result").style.display = "none";
   $("c-session").style.display = "block";
@@ -670,12 +669,12 @@ function renderScanTable(){
   const totalExp = cRows.reduce((a,r)=>a+r.qty_out,0);
   const totalGot = cRows.reduce((a,r)=>a+Math.min(cScanned(r), r.qty_out),0);
   $("c-progress").textContent = `${totalGot} of ${totalExp} scanned`;
-  $("c-table").innerHTML = cRows.length ? cRows.map(r => {
-    const got = cScanned(r), left = Math.max(0, r.qty_out - got);
-    return `<tr class="${left ? 'left' : 'done'}">
-      <td>${left ? '' : '✓ '}${esc(r.part_name)}</td><td>${esc(r.sku)}</td>
-      <td class="num">${r.qty_out}</td><td class="num">${got}</td><td class="num">${left || ''}</td></tr>`;
-  }).join("") : `<tr><td colspan="5" class="empty">This tech has no parts on this date.</td></tr>`;
+  const left = cRows.map(r => ({ r, n: Math.max(0, r.qty_out - cScanned(r)) })).filter(x => x.n > 0);
+  $("c-table").innerHTML = !cRows.length
+    ? `<tr><td colspan="3" class="empty">This tech has no parts on this date.</td></tr>`
+    : left.length
+      ? left.map(x => `<tr><td>${esc(x.r.part_name)}</td><td>${esc(x.r.sku)}</td><td class="num"><b>${x.n}</b></td></tr>`).join("")
+      : `<tr><td colspan="3" class="empty" style="color:var(--ok);font-weight:700;font-size:17px">✓ Everything on the list has been scanned</td></tr>`;
   const ex = extrasList();
   $("c-extra").innerHTML = ex.length ? `<h2 style="margin-top:16px;color:var(--warn)">Not on their list / extra</h2>
     <ul>${ex.map(x => `<li><b>${x.qty}×</b> ${esc(x.name)} <span class="muted">(${esc(x.sku)})</span></li>`).join("")}</ul>` : "";
