@@ -479,14 +479,19 @@ async function refreshTech(){
   if (!techPhone) return;
   const { data, error } = await sb.rpc("tech_my_parts", { p_phone: techPhone });
   if (error) return toast(error.message, true);
-  $("t-list").innerHTML = data.length ? data.map(r => `
-    <li><span class="q">${r.qty_out}×</span>
+  const open = data.filter(r => !(r.qty_back != null && r.qty_back >= r.qty_out));
+  const backCount = data.length - open.length;
+  $("t-list").innerHTML = open.length ? open.map(r => `
+    <li><span class="q">${r.qty_out - (r.qty_back || 0)}×</span>
       <span class="nm">${esc(r.part_name)}<span class="sku">${esc(r.sku)}</span></span>
       ${statusBadge(r)}
       ${(!r.verified_out && r.qty_back == null) ? `<button class="btn small danger" data-del="${r.id}">Remove</button>` : ""}
     </li>`).join("")
-    : `<li class="empty" style="justify-content:center">Nothing scanned yet today.</li>`;
+    : `<li class="empty" style="justify-content:center">${data.length ? "✓ All your parts have been checked in." : "Nothing scanned yet today."}</li>`;
+  if (backCount && open.length) $("t-list").insertAdjacentHTML("beforeend",
+    `<li class="muted" style="justify-content:center">${backCount} part${backCount>1?'s':''} already checked in by the store</li>`);
 }
+setInterval(() => { if (techPhone && !document.hidden && !busy) refreshTech(); }, 5000);
 $("t-list").onclick = async e => {
   const b = e.target.closest("[data-del]"); if (!b) return;
   const sure = confirm("Remove this part from today's list?");
@@ -658,6 +663,7 @@ $("c-start").onclick = async () => {
   if (error) return toast(error.message, true);
   cRows = data; cCounts = {}; cHistory = []; cExtra = {};
   const inMode = $("c-mode").value === "in";
+  if (inMode) cRows.forEach(r => { if (r.qty_back) cCounts[keyOf(r.sku)] = Math.min(r.qty_back, r.qty_out); });
   $("c-title").textContent = `${tech} – ${inMode ? "parts coming back" : "verifying parts going out"}`;
   $("c-last").style.display = "none";
   $("c-result").style.display = "none";
@@ -690,6 +696,14 @@ function extrasList(){
   return out;
 }
 
+// Check-in scans are saved immediately so the part drops off the tech's phone right away
+async function saveReturn(row){
+  const n = cCounts[keyOf(row.sku)] || 0;
+  const { error } = await sb.from("part_log")
+    .update({ qty_back: n || null, returned_at: n ? new Date().toISOString() : null }).eq("id", row.id);
+  if (error) toast("Couldn't save scan: " + error.message, true);
+}
+
 function cShowLast(msg, kind){
   const el = $("c-last"); el.style.display = "block";
   el.className = "last-scan " + kind; el.textContent = msg;
@@ -710,6 +724,7 @@ function adminScan(raw){
     } else {
       cCounts[k] = (cCounts[k] || 0) + 1;
       beep(true); cShowLast(`✓ ${row.part_name}`, "ok");
+      if ($("c-mode").value === "in") saveReturn(row);
     }
   }
   renderScanTable();
@@ -732,12 +747,18 @@ $("c-ready").onclick = () => $("c-sku").focus();
 $("c-undo").onclick = () => {
   const k = cHistory.pop(); if (!k) return toast("Nothing to undo");
   if (cExtra[k]){ if (--cExtra[k] === 0) delete cExtra[k]; }
-  else if (cCounts[k]){ if (--cCounts[k] === 0) delete cCounts[k]; }
+  else if (cCounts[k]){
+    if (--cCounts[k] === 0) delete cCounts[k];
+    const row = cRows.find(r => keyOf(r.sku) === k);
+    if (row && $("c-mode").value === "in") saveReturn(row);
+  }
   cShowLast("↶ Undid last scan", "ok"); renderScanTable(); $("c-sku").focus();
 };
 $("c-reset").onclick = () => {
   if (!confirm("Clear all scans and start over?")) return;
-  cCounts = {}; cHistory = []; cExtra = {}; $("c-last").style.display = "none"; renderScanTable(); $("c-sku").focus();
+  const had = Object.keys(cCounts);
+  cCounts = {}; cHistory = []; cExtra = {};
+  if ($("c-mode").value === "in") cRows.filter(r => had.includes(keyOf(r.sku))).forEach(saveReturn); $("c-last").style.display = "none"; renderScanTable(); $("c-sku").focus();
 };
 
 $("c-finish").onclick = () => {
