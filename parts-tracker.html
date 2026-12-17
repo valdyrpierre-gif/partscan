@@ -68,6 +68,7 @@
   /* tech screen */
   .tech-main{max-width:560px}
   .tech-main input{font-size:17px}
+  .scan-btn{width:100%;padding:18px;font-size:18px;border-radius:12px;border:0;background:var(--brand);color:#fff;font-weight:700;cursor:pointer}
   .mylist li{display:flex;align-items:center;gap:10px;padding:10px 0;border-bottom:1px solid var(--line)}
   .mylist{list-style:none;margin:0;padding:0}
   .mylist .q{font-weight:700;min-width:34px;font-variant-numeric:tabular-nums}
@@ -78,6 +79,9 @@
   .last-scan{margin-top:12px;padding:14px;border-radius:10px;font-size:17px;font-weight:600;text-align:center}
   .last-scan.ok{background:var(--ok-bg);color:var(--ok)}
   .last-scan.err{background:var(--bad-bg);color:var(--bad)}
+  .result-head{font-size:22px;font-weight:800;padding:18px;border-radius:12px;text-align:center;margin-bottom:14px}
+  .result-head.ok{background:var(--ok-bg);color:var(--ok)} .result-head.bad{background:var(--bad-bg);color:var(--bad)}
+  tr.done td{color:var(--ok)} tr.left td.num:last-child{color:var(--bad);font-weight:700}
   @media (max-width:640px){ main{padding:10px} nav{width:100%} nav button{flex:1} }
 </style>
 </head>
@@ -155,7 +159,8 @@
   <header>
     <h1>Parts Tracker</h1>
     <nav>
-      <button data-view="store" class="active">Store Check</button>
+      <button data-view="scan" class="active">Scan Check</button>
+      <button data-view="store">Store Check</button>
       <button data-view="report">Report</button>
       <button data-view="techs">Techs</button>
       <button data-view="parts">Parts</button>
@@ -164,8 +169,47 @@
     <button id="mgr-out">Sign out</button>
   </header>
   <main>
+    <!-- SCAN CHECK -->
+    <section id="view-scan" class="view active">
+      <div class="card"><div class="row">
+        <label>Date <input type="date" id="c-date"></label>
+        <label style="min-width:180px">Tech <select id="c-tech"></select></label>
+        <label>What are you scanning?
+          <select id="c-mode">
+            <option value="in">Parts coming back (check-in)</option>
+            <option value="out">Parts going out (verify)</option>
+          </select>
+        </label>
+        <button class="btn primary" id="c-start">Start scanning</button>
+      </div></div>
+
+      <div id="c-session" style="display:none">
+        <div class="card">
+          <div class="scan-ready" id="c-ready">🔍 Ready – scan a part</div>
+          <input id="c-sku" class="scan-input" placeholder="Scan here" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false">
+          <div id="c-last" class="last-scan" style="display:none"></div>
+          <div class="row" style="margin-top:12px">
+            <button class="btn" id="c-undo">Undo last scan</button>
+            <button class="btn danger" id="c-reset">Start over</button>
+            <span style="flex:1"></span>
+            <button class="btn primary" id="c-finish" style="padding:12px 18px">Done – show what's missing</button>
+          </div>
+        </div>
+        <div class="card">
+          <div class="techhead"><h2 id="c-title"></h2><span id="c-progress" class="badge b-info"></span></div>
+          <div class="scroll"><table>
+            <thead><tr><th>Part</th><th>SKU</th><th class="num" id="c-col-exp">Took</th><th class="num">Scanned</th><th class="num">Left</th></tr></thead>
+            <tbody id="c-table"></tbody>
+          </table></div>
+          <div id="c-extra"></div>
+        </div>
+      </div>
+
+      <div id="c-result" style="display:none"></div>
+    </section>
+
     <!-- STORE CHECK -->
-    <section id="view-store" class="view active">
+    <section id="view-store" class="view">
       <div class="card"><div class="row">
         <label>Date <input type="date" id="s-date"></label>
         <label style="min-width:180px">Tech <select id="s-tech"></select></label>
@@ -246,6 +290,10 @@
 <div id="toast"></div>
 
 <script>
+/* =========================================================
+   Put your Supabase details here (Project Settings > API).
+   Use the ANON / public key - never the service_role key.
+   ========================================================= */
 const SUPABASE_URL = "https://vchpjyzsrldrdznqtlyv.supabase.co";
 const SUPABASE_ANON_KEY = "sb_publishable_0q1VroJMqi7TJI-nF8JQrQ_2S4H0jzn";
 
@@ -277,7 +325,7 @@ function statusBadge(r){
   return `<span class="badge b-warn">${r.qty_back - r.qty_out} extra back</span>`;
 }
 
-/* ---------------- client ---------------- */
+/* ---------------- Supabase client ---------------- */
 let sb = null, channel = null, partsCache = {}, techs = [];
 function makeClient(){
   if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return false;
@@ -288,11 +336,12 @@ function makeClient(){
 function showCard(id){
   for (const c of ["tech-login-card","mgr-login-card","create-card"]) $(c).style.display = c === id ? "block" : "none";
 }
+// returns true (admin exists), false (no admin yet) or null (couldn't check)
 async function checkAdminExists(){
   const { data, error } = await sb.rpc("admin_exists");
   if (error){
     toast(/admin_exists|function|schema cache/i.test(error.message)
-      ? "Database setup is incomplete. Run the admin SQL first."
+      ? "Database setup is incomplete. Run the admin SQL in Supabase first."
       : error.message, true);
     return null;
   }
@@ -369,7 +418,8 @@ $("tech-out").onclick = async () => {
   $("l-phone").value = ""; showScreen("login");
 };
 
-// Every scan adds 1 right away. Unknown SKUs are saved with the SKU as the name.
+// Every scan adds 1 right away. Unknown SKUs are saved with the SKU as the name
+// (you can rename them later in the Parts tab).
 let busy = false;
 
 function showLast(msg, ok){
@@ -448,7 +498,7 @@ $("t-list").onclick = async e => {
 // Keep the scan box focused so the scanner always types into it
 function keepFocus(){
   if (!$("scr-tech").classList.contains("active")) return;
-  if (document.activeElement !== $("t-sku")) $("t-sku").focus();
+  if (document.activeElement !== $("t-sku") && !document.querySelector("dialog[open]")) $("t-sku").focus();
 }
 $("t-sku").addEventListener("focus", () => { $("t-ready").className = "scan-ready"; $("t-ready").textContent = "🔍 Ready – scan a part"; });
 $("t-sku").addEventListener("blur",  () => {
@@ -469,13 +519,14 @@ async function startMgr(){
   showScreen("mgr");
   const t = localDate();
   $("s-date").value = $("s-date").value || t;
+  $("c-date").value = $("c-date").value || t;
   $("r-to").value = $("r-to").value || t;
   const d = new Date(); d.setDate(d.getDate()-7); $("r-from").value = $("r-from").value || localDate(d);
-  try { await loadTechs(); await loadParts(); await refreshStore(); }
+  try { await loadTechs(); await loadParts(); await refreshStore(); await loadScanTechs(); }
   catch(e){ toast(e.message, true); }
   if (channel) sb.removeChannel(channel);
   channel = sb.channel("part_log_changes")
-    .on("postgres_changes", { event:"*", schema:"public", table:"part_log" }, () => refreshStore())
+    .on("postgres_changes", { event:"*", schema:"public", table:"part_log" }, () => { refreshStore(); if (!cRows.length) loadScanTechs(); })
     .subscribe();
 }
 $("mgr-out").onclick = async () => {
@@ -488,6 +539,7 @@ function showView(v){
   document.querySelectorAll("nav button").forEach(b => b.classList.toggle("active", b.dataset.view === v));
   if (v === "report") runReport();
   if (v === "store") refreshStore();
+  if (v === "scan"){ loadScanTechs(); if ($("c-session").style.display === "block") $("c-sku").focus(); }
 }
 document.querySelectorAll("nav button").forEach(b => b.onclick = () => showView(b.dataset.view));
 
@@ -555,7 +607,7 @@ $("p-add").onclick = async () => {
   if (!sku || !name) return toast("Enter SKU and name", true);
   const { error } = await sb.from("parts").upsert({ sku, name });
   if (error) return toast(error.message, true);
-  await sb.from("part_log").update({ part_name: name }).eq("sku", sku);
+  await sb.from("part_log").update({ part_name: name }).eq("sku", sku);   // fix the name on past scans too
   $("p-sku").value = $("p-name").value = ""; toast("Part saved"); loadParts();
 };
 $("p-list").onclick = async e => {
@@ -571,6 +623,176 @@ $("p-list").onclick = async e => {
   if (error) return toast(error.message, true);
   loadParts();
 };
+
+/* ---- Scan Check (admin scans parts, app shows what's missing) ---- */
+let cRows = [], cCounts = {}, cHistory = [], cExtra = {}, cBusy = false;
+const keyOf = sku => String(sku).trim().toUpperCase();
+
+async function loadScanTechs(){
+  const { data, error } = await sb.from("part_log").select("tech_name").eq("work_date", $("c-date").value);
+  if (error) return toast(error.message, true);
+  const names = [...new Set(data.map(r => r.tech_name))].sort();
+  const cur = $("c-tech").value;
+  $("c-tech").innerHTML = names.length
+    ? `<option value="">Pick a tech…</option>` + names.map(n => `<option>${esc(n)}</option>`).join("")
+    : `<option value="">No techs took parts this day</option>`;
+  if (names.includes(cur)) $("c-tech").value = cur;
+}
+$("c-date").onchange = () => { endScanSession(); loadScanTechs(); };
+$("c-tech").onchange = endScanSession;
+$("c-mode").onchange = endScanSession;
+
+function endScanSession(){
+  $("c-session").style.display = "none"; $("c-result").style.display = "none";
+  cRows = []; cCounts = {}; cHistory = []; cExtra = {};
+}
+
+$("c-start").onclick = async () => {
+  const tech = $("c-tech").value;
+  if (!tech) return toast("Pick a tech first", true);
+  const { data, error } = await sb.from("part_log").select("*")
+    .eq("work_date", $("c-date").value).eq("tech_name", tech).order("checked_out_at");
+  if (error) return toast(error.message, true);
+  cRows = data; cCounts = {}; cHistory = []; cExtra = {};
+  const inMode = $("c-mode").value === "in";
+  $("c-title").textContent = `${tech} – ${inMode ? "parts coming back" : "verifying parts going out"}`;
+  $("c-col-exp").textContent = inMode ? "Took" : "They scanned";
+  $("c-last").style.display = "none";
+  $("c-result").style.display = "none";
+  $("c-session").style.display = "block";
+  renderScanTable();
+  $("c-sku").focus();
+};
+
+function cScanned(row){ return cCounts[keyOf(row.sku)] || 0; }
+
+function renderScanTable(){
+  const totalExp = cRows.reduce((a,r)=>a+r.qty_out,0);
+  const totalGot = cRows.reduce((a,r)=>a+Math.min(cScanned(r), r.qty_out),0);
+  $("c-progress").textContent = `${totalGot} of ${totalExp} scanned`;
+  $("c-table").innerHTML = cRows.length ? cRows.map(r => {
+    const got = cScanned(r), left = Math.max(0, r.qty_out - got);
+    return `<tr class="${left ? 'left' : 'done'}">
+      <td>${left ? '' : '✓ '}${esc(r.part_name)}</td><td>${esc(r.sku)}</td>
+      <td class="num">${r.qty_out}</td><td class="num">${got}</td><td class="num">${left || ''}</td></tr>`;
+  }).join("") : `<tr><td colspan="5" class="empty">This tech has no parts on this date.</td></tr>`;
+  const ex = extrasList();
+  $("c-extra").innerHTML = ex.length ? `<h2 style="margin-top:16px;color:var(--warn)">Not on their list / extra</h2>
+    <ul>${ex.map(x => `<li><b>${x.qty}×</b> ${esc(x.name)} <span class="muted">(${esc(x.sku)})</span></li>`).join("")}</ul>` : "";
+}
+
+function extrasList(){
+  const out = [];
+  for (const [k, n] of Object.entries(cExtra)) out.push({ sku: k, name: partsCache[k]?.name || k, qty: n });
+  cRows.forEach(r => { const over = cScanned(r) - r.qty_out; if (over > 0) out.push({ sku: r.sku, name: r.part_name, qty: over }); });
+  return out;
+}
+
+function cShowLast(msg, kind){
+  const el = $("c-last"); el.style.display = "block";
+  el.className = "last-scan " + kind; el.textContent = msg;
+}
+
+function adminScan(raw){
+  const k = keyOf(raw); if (!k) return;
+  const row = cRows.find(r => keyOf(r.sku) === k);
+  cHistory.push(k);
+  if (!row){
+    cExtra[k] = (cExtra[k] || 0) + 1;
+    beep(false); cShowLast(`⚠ Not on ${$("c-tech").value}'s list: ${partsCache[k]?.name || raw.trim()}`, "err");
+  } else {
+    cCounts[k] = (cCounts[k] || 0) + 1;
+    const left = row.qty_out - cCounts[k];
+    if (left < 0){ beep(false); cShowLast(`⚠ Extra: ${row.part_name} (only ${row.qty_out} on list)`, "err"); }
+    else { beep(true); cShowLast(`✓ ${row.part_name}${left ? ` – ${left} more to go` : " – done"}`, "ok"); }
+  }
+  renderScanTable();
+}
+
+function cSubmit(){
+  clearTimeout(cSubmit.t);
+  const v = $("c-sku").value; $("c-sku").value = "";
+  if (v.trim()) adminScan(v);
+}
+$("c-sku").addEventListener("keydown", e => { if (e.key === "Enter" || e.key === "Tab"){ e.preventDefault(); cSubmit(); } });
+$("c-sku").addEventListener("input", () => {
+  clearTimeout(cSubmit.t);
+  if ($("c-sku").value.trim().length >= 3) cSubmit.t = setTimeout(cSubmit, 400);
+});
+$("c-sku").addEventListener("focus", () => { $("c-ready").className = "scan-ready"; $("c-ready").textContent = "🔍 Ready – scan a part"; });
+$("c-sku").addEventListener("blur",  () => { $("c-ready").className = "scan-ready off"; $("c-ready").textContent = "Tap here to keep scanning"; });
+$("c-ready").onclick = () => $("c-sku").focus();
+
+$("c-undo").onclick = () => {
+  const k = cHistory.pop(); if (!k) return toast("Nothing to undo");
+  if (cExtra[k]){ if (--cExtra[k] === 0) delete cExtra[k]; }
+  else if (cCounts[k]){ if (--cCounts[k] === 0) delete cCounts[k]; }
+  cShowLast("↶ Undid last scan", "ok"); renderScanTable(); $("c-sku").focus();
+};
+$("c-reset").onclick = () => {
+  if (!confirm("Clear all scans and start over?")) return;
+  cCounts = {}; cHistory = []; cExtra = {}; $("c-last").style.display = "none"; renderScanTable(); $("c-sku").focus();
+};
+
+$("c-finish").onclick = () => {
+  const inMode = $("c-mode").value === "in";
+  const missing = cRows.map(r => ({ r, n: r.qty_out - cScanned(r) })).filter(x => x.n > 0);
+  const missTotal = missing.reduce((a,x)=>a+x.n,0);
+  const extras = extrasList();
+  const tech = esc($("c-tech").value);
+
+  let html = `<div class="card">`;
+  html += missTotal
+    ? `<div class="result-head bad">${missTotal} part${missTotal>1?'s':''} missing</div>`
+    : `<div class="result-head ok">✓ All parts accounted for</div>`;
+  if (missing.length){
+    html += `<h2>${inMode ? `Missing – ${tech} didn't bring these back` : `${tech} scanned these but you didn't`}</h2>
+      <div class="scroll"><table><thead><tr><th>Part</th><th>SKU</th><th class="num">Missing</th></tr></thead><tbody>
+      ${missing.map(x => `<tr><td>${esc(x.r.part_name)}</td><td>${esc(x.r.sku)}</td><td class="num"><b style="color:var(--bad)">${x.n}</b></td></tr>`).join("")}
+      </tbody></table></div>`;
+  }
+  if (extras.length){
+    html += `<h2 style="margin-top:16px;color:var(--warn)">${inMode ? "Came back but weren't on the list" : "You scanned these but they're not on their list"}</h2>
+      <ul>${extras.map(x => `<li><b>${x.qty}×</b> ${esc(x.name)} <span class="muted">(${esc(x.sku)})</span></li>`).join("")}</ul>`;
+  }
+  html += `<div class="row" style="margin-top:16px">
+      <button class="btn" id="c-back">← Keep scanning</button><span style="flex:1"></span>`;
+  html += inMode
+    ? `<button class="btn primary" id="c-save">Save check-in</button>`
+    : `<button class="btn" id="c-save-fix">Use my counts &amp; verify</button>
+       <button class="btn primary" id="c-save">Verify matching parts</button>`;
+  html += `</div><p class="muted" style="margin-bottom:0">${inMode
+    ? "Saving records what came back. Anything missing shows as \"not returned\" in Store Check and Reports."
+    : "\"Verify matching parts\" marks only the parts where your count matches theirs. \"Use my counts\" changes their quantities to what you scanned and verifies everything."}</p></div>`;
+
+  $("c-session").style.display = "none";
+  $("c-result").innerHTML = html; $("c-result").style.display = "block";
+  if (missTotal) beep(false); else beep(true);
+
+  $("c-back").onclick = () => { $("c-result").style.display = "none"; $("c-session").style.display = "block"; $("c-sku").focus(); };
+  $("c-save").onclick = () => saveScan(inMode ? "in" : "verify");
+  if ($("c-save-fix")) $("c-save-fix").onclick = () => saveScan("fix");
+};
+
+async function saveScan(kind){
+  const now = new Date().toISOString();
+  let error = null, saved = 0;
+  for (const r of cRows){
+    const got = cScanned(r);
+    let patch = null;
+    if (kind === "in") patch = { qty_back: got, returned_at: now };
+    else if (kind === "verify") { if (got === r.qty_out) patch = { verified_out: true }; }
+    else if (kind === "fix") patch = { qty_out: got, verified_out: true };
+    if (!patch) continue;
+    const res = await sb.from("part_log").update(patch).eq("id", r.id);
+    if (res.error){ error = res.error; break; }
+    saved++;
+  }
+  if (error) return toast(error.message, true);
+  toast(kind === "in" ? "Check-in saved" : `${saved} part line${saved===1?'':'s'} verified`);
+  endScanSession();
+  refreshStore();
+}
 
 /* ---- Store Check ---- */
 $("s-date").onchange = refreshStore; $("s-tech").onchange = refreshStore; $("s-refresh").onclick = refreshStore;
@@ -705,9 +927,12 @@ $("r-csv").onclick = () => {
     $("tech-login-card").style.display = "none";
     return;
   }
+
+  // Manager already signed in on this device?
   const { data: { session } } = await sb.auth.getSession();
   if (session) return startMgr();
 
+  // Tech already signed in on this device?
   const phone = ls.get("tech_phone");
   if (phone){
     const { data } = await sb.rpc("tech_login", { p_phone: phone });
