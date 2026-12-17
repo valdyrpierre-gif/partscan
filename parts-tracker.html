@@ -406,6 +406,7 @@ async function mgrLogin(){
 let techPhone = null;
 
 function startTech(phone, name){
+  touchActivity();
   techPhone = phone;
   $("tech-who").textContent = name;
   showScreen("tech");
@@ -449,9 +450,10 @@ async function processQueue(){
     const sku = scanQueue.shift();
     const known = partsCache[sku.toUpperCase()];
     const name = known ? known.name : sku;
-    const { error } = await sb.rpc("tech_add_part", { p_phone: techPhone, p_sku: sku, p_name: name, p_qty: 1 });
+    const { data: added, error } = await sb.rpc("tech_add_part", { p_phone: techPhone, p_sku: sku, p_name: name, p_qty: 1 });
     if (error){ beep(false); showLast(`✗ ${sku}: ${error.message}`, false); continue; }
     if (!known) partsCache[sku.toUpperCase()] = { sku, name };
+    if (added === false){ beep(false); showLast(`Already scanned: ${name}`, false); continue; }
     beep(true);
     showLast(`✓ Added: ${name}`, true);
   }
@@ -510,6 +512,7 @@ document.addEventListener("click", e => { if (!e.target.closest("button, input, 
 
 /* ================= MANAGER ================= */
 async function startMgr(){
+  touchActivity();
   const { data: ok } = await sb.rpc("is_admin");
   if (ok !== true){
     await sb.auth.signOut();
@@ -697,13 +700,17 @@ function adminScan(raw){
   const row = cRows.find(r => keyOf(r.sku) === k);
   cHistory.push(k);
   if (!row){
-    cExtra[k] = (cExtra[k] || 0) + 1;
+    if (cExtra[k]){ cHistory.pop(); beep(false); return cShowLast(`Already scanned: ${partsCache[k]?.name || raw.trim()}`, "err"); }
+    cExtra[k] = 1;
     beep(false); cShowLast(`⚠ Not on ${$("c-tech").value}'s list: ${partsCache[k]?.name || raw.trim()}`, "err");
   } else {
-    cCounts[k] = (cCounts[k] || 0) + 1;
-    const left = row.qty_out - cCounts[k];
-    if (left < 0){ beep(false); cShowLast(`⚠ Extra: ${row.part_name} (only ${row.qty_out} on list)`, "err"); }
-    else { beep(true); cShowLast(`✓ ${row.part_name}${left ? ` – ${left} more to go` : " – done"}`, "ok"); }
+    if ((cCounts[k] || 0) >= row.qty_out){
+      cHistory.pop();
+      beep(false); cShowLast(`Already scanned: ${row.part_name}`, "err");
+    } else {
+      cCounts[k] = (cCounts[k] || 0) + 1;
+      beep(true); cShowLast(`✓ ${row.part_name}`, "ok");
+    }
   }
   renderScanTable();
 }
@@ -918,6 +925,38 @@ $("r-csv").onclick = () => {
   a.download = `parts-report-${$("r-from").value}-to-${$("r-to").value}.csv`; a.click();
 };
 
+/* ================= AUTO SIGN-OUT (5 min of no activity) ================= */
+const IDLE_MS = 5 * 60 * 1000, WARN_MS = 30 * 1000;
+let lastAct = Date.now(), idleWarned = false, lastSaved = 0;
+
+function touchActivity(){
+  lastAct = Date.now(); idleWarned = false;
+  if (lastAct - lastSaved > 5000){ ls.set("last_act", String(lastAct)); lastSaved = lastAct; }
+}
+["pointerdown","keydown","touchstart","scroll","mousemove","wheel"].forEach(ev =>
+  document.addEventListener(ev, touchActivity, { passive: true, capture: true }));
+
+function signedInAs(){
+  if ($("scr-tech").classList.contains("active")) return "tech";
+  if ($("scr-mgr").classList.contains("active")) return "mgr";
+  return null;
+}
+async function idleSignOut(){
+  const who = signedInAs(); if (!who) return;
+  if (who === "tech") await $("tech-out").onclick();
+  else await $("mgr-out").onclick();
+  showCard(who === "tech" ? "tech-login-card" : "mgr-login-card");
+  toast("Signed out after 5 minutes of inactivity");
+}
+function checkIdle(){
+  if (!signedInAs()) return;
+  const idle = Date.now() - lastAct;
+  if (idle >= IDLE_MS) return idleSignOut();
+  if (idle >= IDLE_MS - WARN_MS && !idleWarned){ idleWarned = true; toast("No activity – signing out in 30 seconds. Tap anywhere to stay signed in."); }
+}
+setInterval(checkIdle, 5000);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) checkIdle(); });
+
 /* ================= START ================= */
 (async function init(){
   showScreen("login");
@@ -928,6 +967,13 @@ $("r-csv").onclick = () => {
   }
 
   // Manager already signed in on this device?
+  const prev = Number(ls.get("last_act") || 0);
+  if (prev && Date.now() - prev > IDLE_MS){
+    ls.del("tech_phone"); ls.del("tech_name");
+    await sb.auth.signOut();
+  }
+  touchActivity(); ls.set("last_act", String(Date.now()));
+
   const { data: { session } } = await sb.auth.getSession();
   if (session) return startMgr();
 
